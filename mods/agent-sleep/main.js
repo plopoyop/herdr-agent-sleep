@@ -100,19 +100,18 @@ const FOCUS_WAKE_MS = 1000;
 // A wake on focus reads the shell's line twice this far apart right before
 // typing: someone starting to type there in between is caught.
 const FOCUS_SETTLE_MS = 300;
-// Order of the Sleeping list, shared like the delay: by space (the order
-// Herdr keeps the terminals in), longest asleep first, newest first, or under
-// the folders of the space-folders mod (offered only when it has some).
+// Order of the Sleeping list, shared like the delay: by space (grouped like
+// the Spaces list: machine, space folder, space), longest asleep first, or
+// newest first. "folder", an older order, now reads as "space".
 const SORT_KEY = "agent-sleep.sort";
-// Folders folded in "by folder": group key ("none" is no folder) → true. Shared
-// like the order; independent of how the spaces list folds them.
+// Groups folded in "by space": a folder's key (`<machine>:<folder id>`) or
+// `machine:<name>` ("" this computer) → true. Shared like the order;
+// independent of how the spaces list folds them.
 const FOLDED_KEY = "agent-sleep.folded";
-const groupKey = (g) => g.key || "none";
-const SORTS = ["space", "longest", "newest", "folder"];
-const SORT_LABEL = { space: "by space", longest: "longest", newest: "newest", folder: "by folder" };
+const SORTS = ["space", "longest", "newest"];
+const SORT_LABEL = { space: "by space", longest: "longest", newest: "newest" };
 const SORT_TIP = {
-  space: "Sorted by space (click to change)",
-  folder: "Grouped by space folder (click to change)",
+  space: "Grouped by machine, folder and space, like the Spaces list (click to change)",
   longest: "Longest asleep first (click to change)",
   newest: "Newest asleep first (click to change)",
 };
@@ -127,6 +126,8 @@ const SELF_MAX = 320;
 const ROW = 30;
 const SUB_ROW = 26;
 const GROUP_ROW = 24;
+// Left padding added per level under a header, as in the Spaces list.
+const STEP = 18;
 
 // `match`: a node id, or a predicate.
 function findNode(node, match) {
@@ -179,11 +180,10 @@ const delay = () => {
   return DELAYS.includes(d) ? d : DEFAULT_DELAY;
 };
 
-const sorts = () => (hasFolders() ? SORTS : SORTS.filter((s) => s !== "folder"));
 const sortMode = () => {
   if (isDemo()) return "space";
   const s = shared(SORT_KEY);
-  return sorts().includes(s) ? s : "space";
+  return SORTS.includes(s) ? s : "space";
 };
 
 // The space a row's terminal belongs to. Labels hold ids local to the
@@ -197,27 +197,61 @@ function spaceOf(s, sp = spaces()) {
   return { space, index, tab: space?.tabs.find((x) => x.id === tabKey) };
 }
 
-// Rows under their space folder, in the order the spaces list draws the
-// folders, then those in none. Inside a group, Herdr's space order (rows
-// without a space last). Each row carries its space for row().
-function folderGroups(list) {
+// The rows as the Spaces list draws its spaces: a section per machine (this
+// computer first, then the others by name; headers only once another machine
+// is known), in it the folders of the space-folders mod (when the shown layout
+// runs it) in that list's order, then the spaces in none; each space holds its
+// sleeping agents, in Herdr's space order. A machine that a folder here takes
+// in shows in that folder, its name on its spaces. Rows without a space come
+// last in their machine's section.
+function spaceTree(list) {
   const sp = spaces();
   const rows = list.map((s) => ({ s, at: spaceOf(s, sp) }));
-  const { placed, order } = placeSpaces(sp, panes(), new Set(rows.map((r) => r.at.space?.id).filter(Boolean)));
-  const byKey = new Map();
-  for (const r of rows) {
-    const p = placed[r.at.space?.id] ?? { key: "", machine: null, folder: null };
-    if (!byKey.has(p.key)) byKey.set(p.key, { ...p, rows: [] });
-    byKey.get(p.key).rows.push(r);
-  }
+  const wanted = new Set(rows.map((r) => r.at.space?.id).filter(Boolean));
+  const { placed, order, host } = hasFolders() ? placeSpaces(sp, panes(), wanted) : { placed: {}, order: [], host: {} };
   const rank = (r) => (r.at.index < 0 ? Infinity : r.at.index);
-  for (const g of byKey.values()) g.rows.sort((a, b) => rank(a) - rank(b));
-  return [...order, ""].filter((k) => byKey.has(k)).map((k) => byKey.get(k));
+  rows.sort((a, b) => rank(a) - rank(b));
+  const remote = new Set(machines().map((m) => m.name).filter(Boolean));
+  const sections = new Map();
+  for (const r of rows) {
+    const space = r.at.space;
+    const own = space ? space.machine ?? null : machineOf(r.s.address);
+    if (own) remote.add(own);
+    const p = space ? placed[space.id] : null;
+    const m = p ? p.machine ?? "" : own && !host[own] ? own : "";
+    if (!sections.has(m)) sections.set(m, { m: m || null, rows: [], folders: new Map(), spaces: new Map() });
+    const sec = sections.get(m);
+    sec.rows.push(r);
+    let into = sec.spaces;
+    if (p?.folder) {
+      if (!sec.folders.has(p.key)) sec.folders.set(p.key, { key: p.key, folder: p.folder, machine: null, rows: [], spaces: new Map() });
+      const f = sec.folders.get(p.key);
+      f.rows.push(r);
+      into = f.spaces;
+    }
+    const id = space?.id ?? "";
+    if (!into.has(id)) into.set(id, { space, away: own && own !== (m || null) ? own : null, rows: [] });
+    into.get(id).rows.push(r);
+  }
+  const headers = [...remote].some((m) => !host[m]);
+  const last = (g) => (g.space ? 0 : 1); // rows without a space after the spaces
+  const tree = [...sections.values()]
+    .sort((a, b) => (a.m === null ? -1 : b.m === null ? 1 : a.m.localeCompare(b.m)))
+    .map((sec) => ({
+      m: sec.m,
+      rows: sec.rows,
+      folders: order.filter((k) => sec.folders.has(k)).map((k) => {
+        const f = sec.folders.get(k);
+        return { ...f, spaces: [...f.spaces.values()].sort((a, b) => last(a) - last(b)) };
+      }),
+      spaces: [...sec.spaces.values()].sort((a, b) => last(a) - last(b)),
+    }));
+  return { headers, sections: tree };
 }
 
 // Rows without a sleep time yet (falling asleep) count as asleep since now.
 function sortRows(list, mode, now) {
-  if (mode === "space" || mode === "folder") return list;
+  if (mode === "space") return list;
   const since = (s) => Number(s.labels[L.since]) || now;
   const dir = mode === "longest" ? 1 : -1;
   return [...list].sort((a, b) => dir * (since(a) - since(b)));
@@ -1109,8 +1143,7 @@ export default class AgentSleep extends View {
 
   cycleSort() {
     if (isDemo()) return;
-    const all = sorts();
-    setShared(SORT_KEY, all[(all.indexOf(sortMode()) + 1) % all.length]);
+    setShared(SORT_KEY, SORTS[(SORTS.indexOf(sortMode()) + 1) % SORTS.length]);
   }
 
   toggleFocusWake() {
@@ -1123,9 +1156,11 @@ export default class AgentSleep extends View {
     setShared(DELAY_KEY, DELAYS[(DELAYS.indexOf(delay()) + 1) % DELAYS.length]);
   }
 
-  row(t, s, now, at = spaceOf(s)) {
+  // In "by space", a row sits under its space's header (`depth` levels in,
+  // `bare`: no space name) and its machine is in the headers.
+  row(t, s, now, at = spaceOf(s), { depth = 0, bare = false, tree = false } = {}) {
     const adapter = adapterById(s.labels[L.agent]);
-    const machine = machineOf(s.address);
+    const machine = tree ? null : machineOf(s.address);
     const { space, tab } = at;
     const title = s.labels[L.title] || tab?.name || s.address;
     const since = Number(s.labels[L.since]);
@@ -1136,6 +1171,7 @@ export default class AgentSleep extends View {
     return h_flex()
       .id(`sleep-${s.address}`)
       .px(8)
+      .pl(8 + depth * STEP)
       .h(30)
       .flex_none()
       .rounded(8)
@@ -1146,9 +1182,11 @@ export default class AgentSleep extends View {
       .tooltip(waking ? "Waking up…" : falling ? "Falling asleep…" : `${unseen ? "Finished, not seen yet. " : ""}Wake: ${adapter.resume(s.labels[L.session])}`)
       .on_click((_e, cx) => this.wake(s, cx))
       .child(image(adapter.icon).w(16).h(16).flex_none().opacity(0.45))
-      .child(h_flex().flex_1().min_w(0).gap(5).items_center()
-        .child(div().min_w(0).max_w(120).truncate().text_color(unseen ? t.foreground : t.muted).child(s.labels["demo.space"] ?? space?.name ?? ""))
-        .child(div().flex_1().min_w(0).truncate().text_color(t.dim).child(`· ${title}`)))
+      .child(bare
+        ? div().flex_1().min_w(0).truncate().text_color(unseen ? t.foreground : t.muted).child(title)
+        : h_flex().flex_1().min_w(0).gap(5).items_center()
+          .child(div().min_w(0).max_w(120).truncate().text_color(unseen ? t.foreground : t.muted).child(s.labels["demo.space"] ?? space?.name ?? ""))
+          .child(div().flex_1().min_w(0).truncate().text_color(t.dim).child(`· ${title}`)))
       .when(Boolean(machine), (el) => el.child(div().flex_none().text_size(10).text_color(t.dim).child(machine)))
       .when(Boolean(status), (el) => el.child(div().flex_none().text_size(11).text_color(t.dim).child(status)))
       .when(!status && since > 0, (el) => el.child(div().flex_none().text_size(11).text_color(t.dim).child(duration(now - since))))
@@ -1173,14 +1211,16 @@ export default class AgentSleep extends View {
     setShared(FOLDED_KEY, Object.keys(folded).length ? folded : null);
   }
 
-  // A folder's header in "by folder": its tile and name, the machine whose
-  // folder it is, and how many of its agents sleep. "No folder" for the rest.
-  // A click folds it; folded, it still shows when one of them finished unseen.
-  groupHead(t, g, folded) {
-    const f = g.folder;
-    const unseen = folded && g.rows.some((r) => r.s.labels[L.unseen] === "1");
+  // A machine's header in "by space", as the Spaces list draws it: its icon,
+  // "This computer" or its name, a dot green while reachable, how many of its
+  // agents sleep. A click folds it; folded, it still shows when one of them
+  // finished unseen.
+  machineHead(t, sec, folded) {
+    const key = `machine:${sec.m ?? ""}`;
+    const up = !sec.m || readyMachines().has(sec.m);
+    const unseen = folded && sec.rows.some((r) => r.s.labels[L.unseen] === "1");
     return h_flex()
-      .id(`sleep-group-${groupKey(g)}`)
+      .id(`sleep-${key}`)
       .px(8)
       .h(GROUP_ROW)
       .flex_none()
@@ -1191,13 +1231,98 @@ export default class AgentSleep extends View {
       .text_color(t.dim)
       .cursor_pointer()
       .hover((el) => el.bg(t.hover))
-      .on_click(() => this.toggleGroup(groupKey(g)))
-      .child(div().size(10).flex_none().rounded(3).bg(f ? (f.color ? MARK[f.color] ?? f.color : t.dim) : t.border))
-      .child(div().flex_1().min_w(0).truncate().text_color(f ? t.muted : t.dim).child(f?.name ?? "No folder"))
-      .when(Boolean(f && g.machine), (el) => el.child(div().flex_none().text_size(10).child(g.machine)))
+      .on_click(() => this.toggleGroup(key))
+      .child(svg(`mods/workspace-chrome/${sec.m ? "server" : "monitor"}.svg`).size(13).flex_none())
+      .child(div().flex_1().min_w(0).truncate().child(sec.m ?? "This computer"))
+      .when(unseen, (el) => el.child(div().size(7).flex_none().rounded(4).bg(t.done)))
+      .child(div().flex_none().child(String(sec.rows.length)))
+      .child(div().size(6).rounded(3).flex_none().bg(up ? t.ansi2 : t.dim))
+      .child(svg(`mods/workspace-chrome/chevron-${folded ? "right" : "down"}.svg`).size(10).flex_none());
+  }
+
+  // A space folder's header: its tile and name, how many of its agents sleep.
+  // A click folds it; folded, it still shows when one of them finished unseen.
+  groupHead(t, g, folded, depth = 0) {
+    const f = g.folder;
+    const unseen = folded && g.rows.some((r) => r.s.labels[L.unseen] === "1");
+    return h_flex()
+      .id(`sleep-group-${g.key}`)
+      .px(8)
+      .pl(8 + depth * STEP)
+      .h(GROUP_ROW)
+      .flex_none()
+      .gap(7)
+      .items_center()
+      .rounded(6)
+      .text_size(11)
+      .text_color(t.dim)
+      .cursor_pointer()
+      .hover((el) => el.bg(t.hover))
+      .on_click(() => this.toggleGroup(g.key))
+      .child(div().size(10).flex_none().rounded(3).bg(f.color ? MARK[f.color] ?? f.color : t.dim))
+      .child(div().flex_1().min_w(0).truncate().text_color(t.muted).child(f.name))
       .when(unseen, (el) => el.child(div().size(7).flex_none().rounded(4).bg(t.done)))
       .child(div().flex_none().child(String(g.rows.length)))
       .child(svg(`mods/workspace-chrome/chevron-${folded ? "right" : "down"}.svg`).size(10).flex_none().text_color(t.dim));
+  }
+
+  // A space's header: its avatar in the color the Spaces list gives it, its
+  // name, the machine it is on when no header above says it. A click opens it.
+  spaceHead(t, g, depth) {
+    const w = g.space;
+    const color = (shared("space.colors") ?? {})[w.id] ?? "ansi6";
+    const fill = color.startsWith("#") ? color : MARK[color] ?? t[color] ?? t.dim;
+    return h_flex()
+      .id(`sleep-space-${w.id}`)
+      .px(8)
+      .pl(8 + depth * STEP)
+      .h(GROUP_ROW)
+      .flex_none()
+      .gap(7)
+      .items_center()
+      .rounded(6)
+      .text_size(11.5)
+      .cursor_pointer()
+      .hover((el) => el.bg(t.hover))
+      .tooltip("Open this space")
+      .on_click(() => run("space.select", { id: w.id }))
+      .child(h_flex().size(14).flex_none().rounded(4).bg(fill).items_center().justify_center()
+        .text_size(8.5).font_bold().text_color("#ffffff").child([...w.name][0]?.toUpperCase() ?? "?"))
+      .child(div().flex_1().min_w(0).truncate().text_color(w.active ? t.foreground : t.muted).child(w.name))
+      .when(Boolean(g.away), (el) => el.child(div().flex_none().text_size(10).text_color(t.dim).child(g.away)));
+  }
+
+  // "by space": the headers and rows, folded groups closed. `count` rows and
+  // `heads` headers, for fit().
+  treeRows(t, tree, folded, now) {
+    const out = [];
+    let count = 0, heads = 0;
+    const space = (g, depth) => {
+      if (g.space) {
+        out.push(this.spaceHead(t, g, depth));
+        heads++;
+      }
+      for (const r of g.rows) {
+        out.push(this.row(t, r.s, now, r.at, { depth: g.space ? depth + 1 : depth, bare: Boolean(g.space), tree: true }));
+        count++;
+      }
+    };
+    for (const sec of tree.sections) {
+      const shut = tree.headers && Boolean(folded[`machine:${sec.m ?? ""}`]);
+      if (tree.headers) {
+        out.push(this.machineHead(t, sec, shut));
+        heads++;
+      }
+      if (shut) continue;
+      for (const f of sec.folders) {
+        const closed = Boolean(folded[f.key]);
+        out.push(this.groupHead(t, f, closed));
+        heads++;
+        if (!closed) for (const g of f.spaces) space(g, 1);
+      }
+      for (const g of sec.spaces) space(g, 0);
+    }
+    return { out, count, heads };
   }
 
   render(cx) {
@@ -1205,14 +1330,13 @@ export default class AgentSleep extends View {
     const now = Date.now();
     const sort = sortMode();
     const list = sortRows(this.sleeping(), sort, now);
-    const groups = sort === "folder" ? folderGroups(list) : null;
     const folded = isDemo() ? {} : shared(FOLDED_KEY) ?? {};
-    const shownRows = groups ? groups.reduce((n, g) => n + (folded[groupKey(g)] ? 0 : g.rows.length), 0) : list.length;
+    const tree = sort === "space" && !isDemo() ? this.treeRows(t, spaceTree(list), folded, now) : null;
     if (!isDemo()) {
       this.presence(false, cx);
       this.markSeen(list, cx);
       this.wakeOnFocus(list, cx);
-      this.fit(shownRows, groups ? groups.length * GROUP_ROW : 0);
+      this.fit(tree ? tree.count : list.length, tree ? tree.heads * GROUP_ROW : 0);
     }
     const d = delay();
     return v_flex()
@@ -1257,12 +1381,7 @@ export default class AgentSleep extends View {
       )
       .when(!this.folded, (el) => el.child(
         v_flex().id("sleep-list").flex_1().min_h(0).px(8).overflow_y_scrollbar()
-          .children(groups
-            ? groups.flatMap((g) => {
-              const shut = Boolean(folded[groupKey(g)]);
-              return [this.groupHead(t, g, shut), ...(shut ? [] : g.rows.map((r) => this.row(t, r.s, now, r.at)))];
-            })
-            : list.map((s) => this.row(t, s, now)))
+          .children(tree ? tree.out : list.map((s) => this.row(t, s, now)))
           .when(list.length === 0, (el) => el.child(div().px(8).text_size(12).text_color(t.dim)
             .child(d > 0 ? `Idle agents sleep after ${d} min.` : "Sleep is off."))),
       ));
