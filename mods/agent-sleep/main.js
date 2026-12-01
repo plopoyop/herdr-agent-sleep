@@ -154,16 +154,20 @@ function agentsHeight() {
 }
 
 // Block props `demo: true`: sample rows, no engine, no actions. Used for the
-// preview picture, so it never shows anyone's real work.
+// preview picture, so it never shows anyone's real work. Each: agent, machine
+// (null: this computer), folder, space, title, minutes asleep, unseen.
 const DEMO = [
-  ["claude", "api", "Fix login redirect loop", 12, true],
-  ["claude", "web", "Add dark mode toggle", 47, false],
-  ["claude", "infra", "Upgrade Postgres to 17", 190, false],
-  ["codex", "docs", "Write the release notes", 1500, false],
+  ["claude", null, "work", "api", "Fix login redirect loop", 12, true],
+  ["claude", null, "work", "api", "Add rate limiting", 35, false],
+  ["claude", null, "work", "web", "Add dark mode toggle", 47, false],
+  ["codex", null, null, "docs", "Write the release notes", 1500, false],
+  ["claude", "build-box", null, "infra", "Upgrade Postgres to 17", 190, false],
 ];
+const DEMO_FOLDER = { id: "demo", name: "work", color: "ansi4" };
+const DEMO_COLORS = { api: "ansi6", web: "ansi3", docs: "ansi5", infra: "ansi2" };
 const isDemo = () => props()?.demo === true;
 const demoRows = (now) =>
-  DEMO.map(([agent, space, title, minutes, unseen], i) => ({
+  DEMO.map(([agent, machine, folder, space, title, minutes, unseen], i) => ({
     address: `demo${i}`,
     labels: {
       [L.session]: "00000000-0000-4000-8000-000000000000",
@@ -172,8 +176,33 @@ const demoRows = (now) =>
       [L.since]: String(now - minutes * 60_000),
       ...(unseen ? { [L.unseen]: "1" } : {}),
       "demo.space": space,
+      "demo.machine": machine ?? "",
+      "demo.folder": folder ?? "",
     },
   }));
+
+// The sample rows in "by space", shaped as spaceTree() returns them.
+function demoTree(list) {
+  const sections = [];
+  for (const s of list) {
+    const m = s.labels["demo.machine"] || null;
+    let sec = sections.find((x) => x.m === m);
+    if (!sec) sections.push((sec = { m, up: true, rows: [], folders: [], spaces: [] }));
+    const name = s.labels["demo.space"];
+    const r = { s, at: { space: { id: `demo-${name}`, name, color: DEMO_COLORS[name] }, index: 0 } };
+    sec.rows.push(r);
+    let into = sec.spaces;
+    if (s.labels["demo.folder"]) {
+      if (!sec.folders.length) sec.folders.push({ key: ":demo", folder: DEMO_FOLDER, rows: [], spaces: [] });
+      sec.folders[0].rows.push(r);
+      into = sec.folders[0].spaces;
+    }
+    let g = into.find((x) => x.space.name === name);
+    if (!g) into.push((g = { space: r.at.space, away: null, rows: [] }));
+    g.rows.push(r);
+  }
+  return { headers: true, sections };
+}
 
 const delay = () => {
   const d = shared(DELAY_KEY);
@@ -1217,7 +1246,7 @@ export default class AgentSleep extends View {
   // finished unseen.
   machineHead(t, sec, folded) {
     const key = `machine:${sec.m ?? ""}`;
-    const up = !sec.m || readyMachines().has(sec.m);
+    const up = sec.up ?? (!sec.m || readyMachines().has(sec.m));
     const unseen = folded && sec.rows.some((r) => r.s.labels[L.unseen] === "1");
     return h_flex()
       .id(`sleep-${key}`)
@@ -1270,7 +1299,7 @@ export default class AgentSleep extends View {
   // name, the machine it is on when no header above says it. A click opens it.
   spaceHead(t, g, depth) {
     const w = g.space;
-    const color = (shared("space.colors") ?? {})[w.id] ?? "ansi6";
+    const color = w.color ?? (shared("space.colors") ?? {})[w.id] ?? "ansi6";
     const fill = color.startsWith("#") ? color : MARK[color] ?? t[color] ?? t.dim;
     return h_flex()
       .id(`sleep-space-${w.id}`)
@@ -1285,7 +1314,7 @@ export default class AgentSleep extends View {
       .cursor_pointer()
       .hover((el) => el.bg(t.hover))
       .tooltip("Open this space")
-      .on_click(() => run("space.select", { id: w.id }))
+      .on_click(() => { if (!isDemo()) run("space.select", { id: w.id }); })
       .child(h_flex().size(14).flex_none().rounded(4).bg(fill).items_center().justify_center()
         .text_size(8.5).font_bold().text_color("#ffffff").child([...w.name][0]?.toUpperCase() ?? "?"))
       .child(div().flex_1().min_w(0).truncate().text_color(w.active ? t.foreground : t.muted).child(w.name))
@@ -1331,7 +1360,7 @@ export default class AgentSleep extends View {
     const sort = sortMode();
     const list = sortRows(this.sleeping(), sort, now);
     const folded = isDemo() ? {} : shared(FOLDED_KEY) ?? {};
-    const tree = sort === "space" && !isDemo() ? this.treeRows(t, spaceTree(list), folded, now) : null;
+    const tree = sort === "space" ? this.treeRows(t, isDemo() ? demoTree(list) : spaceTree(list), folded, now) : null;
     if (!isDemo()) {
       this.presence(false, cx);
       this.markSeen(list, cx);

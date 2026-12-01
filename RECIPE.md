@@ -176,8 +176,7 @@ resumes it with its whole conversation.
 - Click the order chip: by space → longest asleep first → newest asleep
   first (shared key `agent-sleep.sort`, so every copy agrees). A row falling
   asleep, with no sleep time yet, counts as asleep since now. A stored
-  "folder" (an older order) reads as by space. Demo shows by space flat
-  (space name on each row, no headers).
+  "folder" (an older order) reads as by space.
 - Click a space's header: `space.select` on it.
 - Click a machine's or a folder's header: fold or unfold it (shared key
   `agent-sleep.folded`, `{ <key>: true }`, the key being
@@ -296,8 +295,10 @@ resumes it with its whole conversation.
   others before the quit), `agent-sleep.shell` (the pid of the shell it ran
   in), `agent-sleep.viewed` (written by another machine's copy showing it). `settle()`
   reads them fresh from `hc get`, never from the list it started from.
-- Block props `demo: true`: sample rows (`api`, `web`, `infra`, `docs`), no
-  timer, no actions (its chips change nothing). `preview.png` is a shot of it, so no real work shows.
+- Block props `demo: true`: sample rows in "by space" (this computer with a
+  `work` folder holding spaces `api` and `web`, a loose `docs` space, and a
+  `build-box` machine with an `infra` space; sample colors, every machine
+  reachable), no timer, no actions (its chips and headers change nothing). `preview.png` is a shot of it, so no real work shows.
 
 ## Watch out
 
