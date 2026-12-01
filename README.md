@@ -34,13 +34,15 @@ what is needed to resume them.
   goes to Spaces.
 - Click **after 5m** in the list header to change the delay: 5, 10, 20, 60 min, or off.
 - Click **by space** in the list header to change the order: by space,
-  longest asleep first, or newest asleep first. With the
-  [space-folders](https://github.com/jankeesvw/herdr-space-folders) mod and
-  some folders, **by folder** groups the sleeping agents under the folder
-  their space is in, in the same order as the spaces list. Click a folder's
+  longest asleep first, or newest asleep first. **by space** groups the
+  sleeping agents like the Spaces list: a header per machine (**This
+  computer**, then each other machine) once another machine is known, under
+  it the folders of the
+  [space-folders](https://github.com/jankeesvw/herdr-space-folders) mod (when
+  it runs), then each space with its agents. Click a machine's or a folder's
   header to fold it away (a dot still shows when one of its agents finished
-  while you weren't looking); this is separate from folding it in the spaces
-  list.
+  while you weren't looking); this is separate from folding it in the Spaces
+  list. Click a space's header to open it.
 
 An agent is left awake when:
 
@@ -242,14 +244,14 @@ Other windows and clients:
   after it quit can be recorded as the shell's prompt; a wake would then run
   it with the resume command.
 
-Grouping by folder:
+Grouping by space:
 
-- **by folder** follows space-folders' rules as of its current version (a
+- Folders follow space-folders' rules as of its current version (a
   copy of them, since a mod can't call another's code). A worktree space is
   placed by its own folder, where space-folders puts it under its checkout's
   space.
-- Spaces in no folder all go under **No folder**, whatever their machine;
-  each row still shows its machine.
+- A machine that a folder on this computer takes in shows in that folder,
+  not under its own header, as in the Spaces list; its spaces carry its name.
 
 Agents and shells:
 

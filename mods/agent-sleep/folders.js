@@ -63,7 +63,8 @@ function deepest(list, path) {
 // is no folder), `order` the group keys top to bottom. A machine taken in by a
 // folder on this computer (rules matching its name or one of its spaces'
 // folders) shows inside that folder: its spaces in none of its own folders
-// join it, and its own folders follow it.
+// join it, and its own folders follow it; `host` gives each such machine its
+// folder here.
 export function placeSpaces(sp, ps, wanted) {
   const state = shared("space-folders") ?? {};
   const folders = (m) => state[m ?? ""] ?? { list: [], of: {} };
@@ -91,5 +92,5 @@ export function placeSpaces(sp, ps, wanted) {
     for (const m of remote) if (host[m]?.id === f.id) order.push(...own(m));
   }
   for (const m of remote) if (!host[m]) order.push(...own(m));
-  return { placed, order };
+  return { placed, order, host };
 }

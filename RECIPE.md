@@ -12,18 +12,28 @@ resumes it with its whole conversation.
   weight 1, background `chrome`, text 13 px.
 - Header, 30 px high, 16 px side padding, text 11 px medium `dim`:
   "Sleeping", the count, and on the right three chips: the order ("by
-  space", "longest", "newest" or "by folder"), how agents wake ("wake on
+  space", "longest" or "newest"), how agents wake ("wake on
   click" in `dim`, or "wake on focus" in `foreground`) and the delay ("after
   5m", or "off").
-- In "by folder", a 24 px header above each group, 8 px side padding, 11 px
-  `dim`: a 10 px tile with 3 px corners in the folder's color (the
-  space-folders avatar colors, `dim` without one), the folder's name in
-  `muted`, the machine whose folder it is (another machine's) in 10 px, a
-  7 px `done` dot while folded with an agent in it that finished unseen, the
-  group's count, and a 10 px chevron in `dim` (Herdr's
-  `mods/workspace-chrome/chevron-down.svg`, `chevron-right.svg` folded);
-  radius 6, hover `hover`. The last group, "No folder", has a `border` tile.
-  A folded group shows its header only.
+- In "by space", three levels of 24 px headers, radius 6, hover `hover`,
+  8 px side padding plus 18 px per level (rows under a space one level
+  further, without the space name, without the machine):
+  - A machine, only once another machine is known (`machines()` or a row's):
+    11 px `dim`, Herdr's `mods/workspace-chrome/monitor.svg` (this computer)
+    or `server.svg` at 13 px, "This computer" or the machine's name, a 7 px
+    `done` dot while folded with an agent in it that finished unseen, the
+    count, a 6 px dot `ansi2` while reachable (`dim` not), a 10 px chevron
+    (`chevron-down.svg`, `chevron-right.svg` folded).
+  - A space folder (space-folders): 11 px `dim`, a 10 px tile with 3 px
+    corners in the folder's color (the space-folders avatar colors, `dim`
+    without one), its name in `muted`, the unseen dot while folded, the
+    count, the chevron.
+  - A space: 11.5 px, a 14 px avatar with 4 px corners in the color of
+    shared `space.colors` (`ansi6` without one), its initial in 8.5 px bold
+    white, the name in `muted` (`foreground` for the active space), the
+    machine's name in 10 px `dim` when no header above says it. Tooltip
+    "Open this space".
+  A folded header shows itself only.
 - One row per sleeping agent, 30 px high, radius 8, hover `hover`: the
   agent's icon (`icons/claude.svg`, `icons/codex.svg`) at 45 % opacity, the
   space name in `muted` (max 120 px), "· title" in `dim`, for an agent of
@@ -183,18 +193,15 @@ resumes it with its whole conversation.
   snapshot is dropped as soon as the agent runs (a read under way then is
   discarded), and read again right after (at the next pass if that
   machine's read was already under way).
-- Click the order chip: by space (Herdr's terminal order, this machine's
-  agents first, then other machines') → longest asleep
-  first → newest asleep first → by folder (shared key `agent-sleep.sort`, so
-  every copy agrees). A row falling asleep, with no sleep time yet, counts as
-  asleep since now. "by folder" is offered only while the shown layout runs
-  the space-folders mod and it has folders (shared `space-folders`, which
-  outlives the mod in `shared.json`); otherwise, and in demo, a stored
-  "folder" reads as by space.
-- Click a group's header: fold or unfold it (shared key `agent-sleep.folded`,
-  `{ <group key>: true }`, the key being `<machine>:<folder id>`,
-  `:<folder id>` for this computer's folders, or `none` for "No folder";
-  every copy agrees). Independent
+- Click the order chip: by space → longest asleep first → newest asleep
+  first (shared key `agent-sleep.sort`, so every copy agrees). A row falling
+  asleep, with no sleep time yet, counts as asleep since now. A stored
+  "folder" (an older order) reads as by space.
+- Click a space's header: `space.select` on it.
+- Click a machine's or a folder's header: fold or unfold it (shared key
+  `agent-sleep.folded`, `{ <key>: true }`, the key being
+  `machine:<name>` (`machine:` for this computer), `<machine>:<folder id>`,
+  or `:<folder id>` for this computer's folders; every copy agrees). Independent
   of how the spaces list folds that folder. Nothing in demo. Folded rows
   don't count in `fit`'s height. Wake on focus and the unseen marks work the
   same for a folded group's agents. A fold is kept while the group is empty:
@@ -203,7 +210,13 @@ resumes it with its whole conversation.
   computer's list is in shared `space-folders` (a missing list isn't an
   empty one). With every group
   folded, `fit` keeps no empty row.
-- By folder: each row goes under the folder of the space-folders mod its
+- By space: sections by machine, this computer first, then the others in
+  `localeCompare` order; headers only once another machine not taken in by
+  a folder here is known. In a section, its folders in the spaces list's
+  order, then its spaces in none, rows without a space last. Folders come
+  only while the shown layout runs the space-folders mod and it has folders
+  (shared `space-folders`, which outlives the mod in `shared.json`). Each
+  row goes under the folder of the space-folders mod its
   space shows in, read from shared `space-folders` (`{ list, of }` per
   machine, `""` for this computer): the folder it was dragged in (`of`, by the
   id that machine knows the space by; `""` = none), else the folder whose
@@ -211,11 +224,9 @@ resumes it with its whole conversation.
   the space's first terminal works in (else where it was made). A space of
   another machine in none of that machine's folders goes in the first folder
   on this computer whose rules match the machine's name or the folder one of
-  its spaces works in. Groups follow the spaces list top to bottom: this
-  computer's folders, each followed by the folders of the machines it takes
-  in, then the folders of the other machines (names in `.sort()` order), then
-  "No folder", which holds every machine's loose spaces (rows carry their
-  machine's name). Inside a group, Herdr's space order (`spaces()`). Only the
+  its spaces works in; such a machine has no section of its own, and its
+  loose spaces join this computer's, with its name on their headers. Inside
+  a group, Herdr's space order (`spaces()`). Only the
   spaces of listed rows are placed, rules compile once. Worktrees go by their
   own folder (space-folders nests them under their checkout's space, which
   needs git).
@@ -309,12 +320,14 @@ resumes it with its whole conversation.
   others before the quit), `agent-sleep.shell` (the pid of the shell it ran
   in; adopts a respawned one, see the click), `agent-sleep.viewed` (written by another machine's copy showing it). `settle()`
   reads them fresh from `hc get`, never from the list it started from.
-- Block props `demo: true`: sample rows (`api`, `web`, `infra`, `docs`), no
-  timer, no actions (its chips change nothing). `preview.png` is a shot of it, so no real work shows.
+- Block props `demo: true`: sample rows in "by space" (this computer with a
+  `work` folder holding spaces `api` and `web`, a loose `docs` space, and a
+  `build-box` machine with an `infra` space; sample colors, every machine
+  reachable), no timer, no actions (its chips and headers change nothing). `preview.png` is a shot of it, so no real work shows.
 
 ## Watch out
 
-- "by folder" reads another mod's shared state and copies its placement
+- "by space" reads another mod's shared state and copies its placement
   rules: a change to space-folders' `folderOf` or `machineFolder` must be
   mirrored in `folders.js`, or the two lists disagree; the fold cleanup in
   `main.js` relies on its `{ list: [{ id }] }` shape too. A mod can't call
@@ -367,9 +380,9 @@ resumes it with its whole conversation.
 
 - `herdr-app check mods/agent-sleep` passes.
 - With space-folders and a folder holding a space with a sleeping agent,
-  "by folder" shows that agent under the folder's header; without folders the
-  chip never offers "by folder".
-- Clicking a folder's header hides its agents and leaves the header with its
+  "by space" shows that agent under the space's header, under the folder's;
+  with another machine known, under "This computer" or that machine's header.
+- Clicking a machine's or a folder's header hides its agents and leaves the header with its
   count; clicking again shows them; another window folds it too.
 - An idle Claude Code agent not on screen quits after the delay, shows in
   Sleeping with its title and a growing time; its shell line is untouched.
