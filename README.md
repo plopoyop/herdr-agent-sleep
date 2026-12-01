@@ -171,6 +171,8 @@ restarts and every copy of the mod agrees (`hc get <t>` shows them):
 | `agent-sleep.cwd` | the agent's folder, for the commands `uninstall.sh` saves |
 | `agent-sleep.shell` | the pid of the shell it ran in: the only one read or typed into |
 | `agent-sleep.viewed` | when another machine's app last showed it (that app's copy writes it) |
+| `agent-sleep.lost` | `1` if a restart stopped it (it was running, not asleep) |
+| `agent-sleep.live`, `.live-agent`, `.live-cwd`, `.live-title`, `.live-shell` | on a **running** agent: its session, folder, title and shell, rewritten only when one changes (a new agent, `/clear`, `/resume`, a new title) |
 
 The labels are written **before** the quit is typed, so a slow quit or an app
 reload never loses the session id; the next check finishes the job. A quit
@@ -183,7 +185,22 @@ asleep, and a wake types the resume command only if the line is exactly as it
 was then, checked right before typing. Its tab comes up at the click; if you
 type there before the command goes in, the check sees it. If you typed
 something there (or your prompt changes by itself, like a clock), a toast
-gives you the command to run instead.
+gives you the command to run instead. Click the toast to copy the command
+(with `wl-copy`, `xclip`, `xsel` or `pbcopy`, the first that works).
+
+After a restart of the computer (or of herdr-core), each terminal comes back
+with a new shell, and the one the agent ran in is gone. A wake takes the new
+shell instead when it is the terminal's own program (not a shell started
+inside it, not a `-c` script), in the agent's folder, and the old shell no
+longer runs; the line check above still applies.
+
+A restart also kills the agents that were running. Each check notes the
+session of every running agent on its terminal (the `live` labels: one file
+read per agent, a label write only when something changed). A terminal that
+comes back on a new shell with those labels, its old shell gone, joins
+Sleeping (tooltip: "Stopped by a restart") and a toast says so; click it to
+resume. Back on the same shell instead (you quit the agent yourself), the
+labels are just dropped.
 
 Only well-formed session ids (UUIDs) are ever typed into a shell, so a label
 set by something else can't run a command.
