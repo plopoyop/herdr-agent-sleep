@@ -23,6 +23,13 @@
 //   agent-sleep.waker=<copy id>  (which copy types the resume command)
 //   agent-sleep.shell=<pid>      (the shell the agent ran in: the only one read or typed into)
 //   agent-sleep.viewed=<ms>      (shown in another machine's app, written by it)
+//   agent-sleep.lost=1           (put here by a restart, not by the delay)
+// and, on an agent that runs (rewritten only when one of them changes):
+//   agent-sleep.live=<session id>  agent-sleep.live-agent=<adapter id>
+//   agent-sleep.live-cwd=<folder>  agent-sleep.live-title=<title>
+//   agent-sleep.live-shell=<pid>   (the shell it runs in)
+// A restart of the computer or of herdr-core kills running agents: a terminal
+// back on a new shell with `live` labels is listed as asleep ("lost").
 //
 // Nothing is typed into a sleeping terminal's shell unless its last line is
 // still exactly what it was when the agent fell asleep: text the person typed
@@ -30,7 +37,7 @@
 
 import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { agents, terminals, panes, spaces, machines, focused, theme, run, hc, exec, readTextFile, shared, setShared, notify, layout, props, window } from "herdr";
+import { agents, terminals, panes, spaces, machines, focused, theme, run, hc, exec, readTextFile, shared, setShared, notify, nextCommand, layout, props, window } from "herdr";
 import { adapterFor, adapterById, isSessionId } from "./adapters.js";
 import { MARK, hasFolders, placeSpaces } from "./folders.js";
 
@@ -47,8 +54,21 @@ const L = {
   cwd: `${LABEL}.cwd`,
   waker: `${LABEL}.waker`,
   shell: `${LABEL}.shell`,
+  lost: `${LABEL}.lost`,
 };
 const ALL_LABELS = Object.values(L);
+// A running agent's session, kept apart from the sleep labels: clearing those
+// (a wake) leaves these, and the next check rewrites them if they changed.
+const LV = {
+  session: `${LABEL}.live`,
+  agent: `${LABEL}.live-agent`,
+  cwd: `${LABEL}.live-cwd`,
+  title: `${LABEL}.live-title`,
+  shell: `${LABEL}.live-shell`,
+};
+const NO_LIVE = Object.fromEntries(Object.values(LV).map((k) => [k, ""]));
+// A terminal title without the agent's spinner or status mark in front.
+const cleanTitle = (s) => String(s ?? "").replace(/^[^\p{L}\p{N}]+/u, "").trim();
 
 const CHECK_EVERY_MS = 30_000;
 // Quits can be slow (an agent's exit hooks): the quit's own wait.
@@ -269,6 +289,42 @@ const underShell = (t) => SHELLS.has(basename(t?.argv?.[0])) && t?.foreground?.p
 // Only the shell recorded at sleep time is read or typed into (any shell for
 // an agent put to sleep before it was recorded).
 const onItsShell = (t) => onShell(t) && (!t?.labels?.[L.shell] || String(t.foreground?.pid) === t.labels[L.shell]);
+// `ps -p` exits 1 when no such process, asked on the terminal's machine:
+// anything else (an error, a reused pid that runs) counts as still there.
+async function shellGone(address, pid) {
+  const r = await exec("ps", ["-p", String(pid)], { on: machineOf(address) }).catch(() => null);
+  return r?.code === 1;
+}
+
+// After a restart (the computer's, or herdr-core's), each terminal runs a new
+// shell and the one recorded at sleep time is gone. The new one is taken as
+// the agent's when it is the terminal's own program (nothing nested, no `-c`
+// script), in the agent's folder, and the recorded one runs no more (asked on
+// the terminal's machine). The line check right before typing still applies.
+// True when the label now names the terminal's shell.
+async function adoptShell(address, t) {
+  const was = t?.labels?.[L.shell];
+  const fg = t?.foreground;
+  if (!was || !onShell(t) || String(fg?.pid) === was) return false;
+  if (!(fg?.pid > 0) || fg.pid !== t.pid) return false;
+  if ((fg.argv ?? []).some((a, n) => n > 0 && /^-[a-zA-Z]*c[a-zA-Z]*$/.test(a))) return false;
+  const cwd = t.labels[L.cwd];
+  if (!cwd || fg.cwd !== cwd) return false;
+  if (!/^\d+$/.test(was) || !(await shellGone(address, was))) return false;
+  if ((await setLabels(address, { [L.shell]: fg.pid })).code !== 0) return false;
+  t.labels[L.shell] = String(fg.pid);
+  return true;
+}
+
+// The command a toast copies: `agent-sleep.copy-<address>` (toast actions
+// carry no text, so the session is read again from the terminal's labels).
+const COPY = "copy-";
+// The first clipboard program that takes the text on its standard input
+// (one that fails, wl-copy outside Wayland, lets the next one try).
+const CLIP = `for c in "wl-copy" "xclip -selection clipboard" "xsel --clipboard --input" "pbcopy"; do
+  command -v \${c%% *} >/dev/null 2>&1 && printf '%s' "$1" | $c 2>/dev/null && exit 0
+done; exit 127`;
+
 // Herdr's own launcher: `bash -ic '"$@"; exec "$0" -i' bash claude`.
 const LAUNCHER = /^\s*"\$@"\s*(;\s*exec\s+"\$0"(\s+-[a-zA-Z]+)*\s*)?$/;
 
@@ -365,7 +421,17 @@ export default class AgentSleep extends View {
     this.tickAt = 0;
     this.quitWatch = new Set(); // seen quitting by this copy: the prompt window starts at the shell
     this.preQuit = new Map(); // the agent's last screen line before its quit
+    this.handed = new Map(); // address → resume command a "replaced" toast handed over
+    this.live = new Map(); // running agent's address → { pid, agent, cwd, shell } (no `hc get` each check)
     if (isDemo()) return;
+    // A toast's click: copy that sleeping agent's resume command.
+    cx.spawn(async (cx) => {
+      for (;;) {
+        const c = await nextCommand();
+        if (c.startsWith(COPY)) await this.copyCommand(c.slice(COPY.length));
+        cx.notify();
+      }
+    });
     cx.timer.every(CHECK_EVERY_MS, (cx) => this.tick(cx));
     cx.timer.every(CHECK_EVERY_MS, (cx) => this.refreshRemote(cx));
     cx.timer.every(PRESENCE_EVERY_MS, (cx) => {
@@ -673,6 +739,8 @@ export default class AgentSleep extends View {
     cx.spawn(async (cx) => {
       try {
         await this.settle(cx);
+        await this.recoverLive(cx);
+        await this.trackLive();
         if (delay() > 0) await this.sleepIdle(cx);
       } catch (e) {
         if (!(e instanceof LostLead)) console.log(`agent-sleep: ${e?.message ?? e}`);
@@ -763,12 +831,144 @@ export default class AgentSleep extends View {
   }
 
   // A session id is about to leave the labels for good: hand it to the person.
+  // Note each running agent's session on its terminal (`live` labels), so a
+  // restart that kills it doesn't lose it. The pid is kept between checks:
+  // agents() doesn't give it, and `hc get` is only needed for a new agent (or
+  // a new process there). Labels are written only when something changed: a
+  // new agent, `/clear` or `/resume` (a new session id), a new title.
+  async trackLive() {
+    const byAddress = new Map(terminals().filter((t) => local(t.address)).map((t) => [t.address, t]));
+    const running = new Set();
+    for (const a of agents()) {
+      if (!local(a.address)) continue;
+      const labels = byAddress.get(a.address)?.labels ?? {};
+      if (labels[L.session]) continue; // falling asleep or waking: settle()'s
+      running.add(a.address);
+      this.heartbeat();
+      if (!this.claim(a.address)) continue;
+      try {
+        let c = this.live.get(a.address);
+        let session = c ? await adapterById(c.agent)?.session(c.pid) : null;
+        if (!session) {
+          // New here, or another process: find it again.
+          const { ok, t } = await getTerminal(a.address);
+          if (!ok || !t || !underShell(t)) continue;
+          const adapter = adapterFor(a, t);
+          if (!adapter) continue;
+          session = await adapter.session(t.foreground.pid);
+          if (!session) continue; // starting up: next check
+          c = { pid: t.foreground.pid, agent: adapter.id, cwd: t.foreground.cwd ?? "", shell: await shellOf(t.foreground.pid, t) };
+          this.live.set(a.address, c);
+        }
+        // No shell to come back to (its terminal's own program, a script):
+        // nothing a restart could hand back.
+        if (!c.shell || !isSessionId(session.id)) continue;
+        const title = cleanTitle(a.title);
+        const want = {
+          [LV.session]: session.id,
+          [LV.agent]: c.agent,
+          [LV.cwd]: c.cwd,
+          [LV.shell]: c.shell,
+          ...(title ? { [LV.title]: title } : {}),
+        };
+        if (Object.entries(want).some(([k, v]) => String(labels[k] ?? "") !== String(v))) await setLabels(a.address, want);
+      } finally {
+        this.busy.delete(a.address);
+      }
+    }
+    for (const address of [...this.live.keys()]) if (!running.has(address)) this.live.delete(address);
+  }
+
+  // Terminals with `live` labels whose agent no longer runs. Back on the
+  // same shell: the person quit it (or it crashed there), labels dropped. On
+  // a new shell while the recorded one runs no more: a restart killed it, so
+  // it joins Sleeping, flagged `lost`. Anything else (another program, a
+  // shell started inside): left for a later check.
+  async recoverLive(cx) {
+    const awake = new Set(agents().map((a) => a.address));
+    const marked = terminals().filter((t) => t.state === "live" && local(t.address) && t.labels?.[LV.session] && !t.labels?.[L.session]);
+    for (const m of marked) {
+      if (awake.has(m.address)) continue;
+      this.heartbeat();
+      if (!this.claim(m.address)) continue;
+      try {
+        const { ok, t } = await getTerminal(m.address);
+        if (!ok || !t || t.state !== "live") continue;
+        const labels = t.labels ?? {};
+        const sessionId = labels[LV.session];
+        const adapter = adapterById(labels[LV.agent]);
+        if (!sessionId || labels[L.session]) continue;
+        if (!isSessionId(sessionId) || !adapter) {
+          await setLabels(m.address, NO_LIVE); // not ours, or tampered with
+          continue;
+        }
+        if (adapter.isRunning(t) || !onShell(t)) continue; // starting up, or another program
+        const fg = t.foreground;
+        const was = labels[LV.shell];
+        if (String(fg?.pid) === was) {
+          await setLabels(m.address, NO_LIVE); // quit on purpose: not ours to keep
+          continue;
+        }
+        if (!/^\d+$/.test(String(was)) || !(await shellGone(m.address, was))) continue;
+        // The terminal's own new shell, in the agent's folder: it becomes the
+        // one a wake types into. Otherwise the old pid stays and a wake falls
+        // back to the toast (adoptShell may still take it then).
+        const own = fg?.pid > 0 && fg.pid === t.pid && !(fg.argv ?? []).some((x, n) => n > 0 && /^-[a-zA-Z]*c[a-zA-Z]*$/.test(x))
+          && Boolean(labels[LV.cwd]) && fg.cwd === labels[LV.cwd];
+        const now = Date.now();
+        const written = await setLabels(m.address, {
+          [L.session]: sessionId,
+          [L.agent]: adapter.id,
+          ...(labels[LV.title] ? { [L.title]: labels[LV.title] } : {}),
+          [L.cwd]: labels[LV.cwd] ?? "",
+          [L.shell]: own ? fg.pid : was,
+          [L.since]: now,
+          [L.lost]: "1",
+        });
+        if (written.code !== 0) continue; // live labels kept: tried again next check
+        await setLabels(m.address, NO_LIVE);
+        notify({
+          title: "Agent stopped by a restart",
+          body: `${labels[LV.title] || m.address} is in Sleeping: click it to resume.`,
+          level: "info",
+        });
+        // A new shell nobody has typed in yet: its line is the prompt.
+        if (own) await this.recordPrompt(cx, m.address, now);
+      } finally {
+        this.busy.delete(m.address);
+      }
+    }
+  }
+
+  // The labels are about to go: the command goes in the toast itself, and a
+  // click copies it (copyCommand rereads labels that are gone by then).
   replaced(address, adapter, sessionId) {
+    const cmd = adapter.resume(sessionId);
+    this.handed.set(address, cmd);
     notify({
       title: "Sleeping agent replaced",
-      body: `Another agent runs in ${address}. The earlier one: ${adapter.resume(sessionId)}`,
+      body: `Another agent runs in ${address}. The earlier one: ${cmd} (click to copy)`,
       level: "info",
+      action: { name: `${LABEL}.${COPY}${address}` },
     });
+  }
+
+  // Copies a sleeping agent's resume command (a toast's click). Read again
+  // from its labels, else the one a replaced toast handed over; the session
+  // id is UUID-checked before it goes anywhere.
+  async copyCommand(address) {
+    let cmd = this.handed.get(address) ?? null;
+    const { ok, t } = await getTerminal(address);
+    const sid = ok ? t?.labels?.[L.session] : null;
+    const adapter = ok ? adapterById(t?.labels?.[L.agent]) : null;
+    if (isSessionId(sid) && adapter) cmd = adapter.resume(sid);
+    if (!cmd) {
+      notify({ title: "Nothing to copy", body: `${address} has no sleeping agent any more.`, level: "info" });
+      return;
+    }
+    const r = await exec("sh", ["-c", CLIP, "sh", cmd]).catch(() => null);
+    if (r?.code === 0) notify({ title: "Command copied", body: cmd, level: "success", timeout: 3000 });
+    else notify({ title: "Couldn't copy it", body: `No clipboard program (wl-copy, xclip, xsel, pbcopy). Run: ${cmd}`, level: "warning" });
   }
 
   async sleepIdle(cx) {
@@ -825,8 +1025,10 @@ export default class AgentSleep extends View {
 
     // Labels first: if the quit is slow or the app reloads, settle() finishes
     // the job and the session id is never lost.
-    const title = (last.t.title ?? "").replace(/^[^\p{L}\p{N}]+/u, "").trim();
+    const title = cleanTitle(last.t.title);
+    this.live.delete(address);
     const written = await setLabels(address, {
+      ...NO_LIVE, // asleep now: the sleep labels hold its session
       [L.session]: session.id,
       [L.agent]: adapter.id,
       [L.state]: "quitting",
@@ -928,7 +1130,12 @@ export default class AgentSleep extends View {
       if (quiet && (theirs || this.toldQuiet.has(s.address))) return;
       if (quiet) this.toldQuiet.add(s.address);
       else run("pane.focus", { terminal: s.address });
-      notify({ title: "Wake it by hand", body: `${why} Run: ${cmd}`, level: "warning" });
+      notify({
+        title: "Wake it by hand",
+        body: `${why} Run: ${cmd} (click to copy)`,
+        level: "warning",
+        action: { name: `${LABEL}.${COPY}${s.address}` },
+      });
     };
     cx.spawn(async (cx) => {
       // A check may be handling this terminal right now: wait for it (a few
@@ -952,6 +1159,7 @@ export default class AgentSleep extends View {
         if (t.labels?.[L.session] !== sessionId) return; // changed since the click: nothing to wake
         if (t.labels?.[L.state]) return; // already waking (a second click)
         const expected = t.labels?.[L.prompt];
+        if (!onItsShell(t)) await adoptShell(s.address, t);
         if (!onItsShell(t)) return byHand(`${s.address} isn't on its shell.`, true);
         if (!expected) return byHand("Its shell line wasn't recorded.");
         if ((await setLabels(s.address, { [L.state]: "waking", [L.at]: Date.now(), [L.waker]: this.id })).code !== 0) {
@@ -1143,7 +1351,7 @@ export default class AgentSleep extends View {
       .gap(9)
       .cursor_pointer()
       .hover((el) => el.bg(t.hover))
-      .tooltip(waking ? "Waking up…" : falling ? "Falling asleep…" : `${unseen ? "Finished, not seen yet. " : ""}Wake: ${adapter.resume(s.labels[L.session])}`)
+      .tooltip(waking ? "Waking up…" : falling ? "Falling asleep…" : `${s.labels[L.lost] === "1" ? "Stopped by a restart. " : ""}${unseen ? "Finished, not seen yet. " : ""}Wake: ${adapter.resume(s.labels[L.session])}`)
       .on_click((_e, cx) => this.wake(s, cx))
       .child(image(adapter.icon).w(16).h(16).flex_none().opacity(0.45))
       .child(h_flex().flex_1().min_w(0).gap(5).items_center()

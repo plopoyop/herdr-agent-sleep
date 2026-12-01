@@ -55,7 +55,8 @@ UUID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12
 RESUME = {"claude": "claude --resume {}", "codex": "codex resume {}"}
 PROGRAM = {"claude": "claude", "codex": "codex"}
 KEYS = ["agent-sleep"] + [f"agent-sleep.{k}" for k in
-        ("agent", "title", "since", "unseen", "state", "at", "prompt", "waker", "cwd", "viewed", "shell")]
+        ("agent", "title", "since", "unseen", "state", "at", "prompt", "waker", "cwd", "viewed", "shell", "lost",
+         "live", "live-agent", "live-cwd", "live-title", "live-shell")]
 
 def hc(*args):
     return subprocess.run(["hc", *args], capture_output=True, text=True)
@@ -115,6 +116,10 @@ for term in listing.get("terminals", []):
     if not any(k in labels for k in KEYS):
         continue
     sid, agent = labels.get("agent-sleep", ""), labels.get("agent-sleep.agent", "")
+    # A running agent's session (`live` labels): saved too, in case it doesn't run any more.
+    running_one = not sid
+    if running_one:
+        sid, agent = labels.get("agent-sleep.live", ""), labels.get("agent-sleep.live-agent", "")
     if sid and agent not in RESUME:
         # An agent this script doesn't know (a newer mod?): never drop its session.
         failed = True
@@ -126,8 +131,8 @@ for term in listing.get("terminals", []):
     # The same session can sit on a finished terminal and a live one: keep the live one.
     if sid in saved and not live:
         continue
-    cwd = labels.get("agent-sleep.cwd") or (f"{t['cwd']}  (the terminal's folder now: may not be the agent's)" if t.get("cwd") else "?")
-    saved[sid] = [addr, labels.get("agent-sleep.title", ""), cwd, RESUME[agent].format(sid)]
+    cwd = labels.get("agent-sleep.live-cwd" if running_one else "agent-sleep.cwd") or (f"{t['cwd']}  (the terminal's folder now: may not be the agent's)" if t.get("cwd") else "?")
+    saved[sid] = [addr, labels.get("agent-sleep.live-title" if running_one else "agent-sleep.title", ""), cwd, RESUME[agent].format(sid)]
 
 # A session that seems to run right now is still saved (a quit under way, or
 # a stale record, must never lose it), with a warning: resuming a running one

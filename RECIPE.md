@@ -87,6 +87,22 @@ resumes it with its whole conversation.
   In `agents()` means awake (a sleeping agent, back on its shell, reports no
   status), whatever the labels say, so each agent is in exactly one of the
   two lists.
+- Each check also tracks running agents (any status, even delay off): for
+  each local agent in `agents()` whose terminal has no sleep labels, the pid
+  is cached per address (`hc get` only for a new agent, or when its session
+  file is gone: another process); the adapter's session is read each check
+  and `agent-sleep.live` (id), `.live-agent`, `.live-cwd`, `.live-shell`
+  (`shellOf`, skipped when null) and `.live-title` (title without its leading
+  mark) are written only when one differs from the labels `terminals()`
+  shows. Putting an agent to sleep clears them.
+- Then terminals with `live` labels, no sleep labels and no agent in
+  `agents()`: on the recorded shell → labels dropped (quit on purpose);
+  another shell in front while `ps -p <live-shell>` exits 1 (a restart) →
+  sleep labels from them (`since` = now, `agent-sleep.lost=1`, `shell` = the
+  terminal's own new shell when it has no `-c` and sits in `live-cwd`, else
+  the old pid), `live` labels dropped, an info toast, and the prompt recorded
+  if the shell is the adopted one; anything else (another program, a nested
+  shell, `ps` unsure) waits.
 - Each check also settles labelled terminals: `quitting` and on its shell →
   finish as above; `quitting` with a missing or malformed `agent-sleep.at`
   (written with the state in one call, so tampered with) → timed out; `quitting` for over 2 min → drop the labels if the agent
@@ -114,7 +130,11 @@ resumes it with its whole conversation.
   fails, or the first `hc get` takes over 30 s (another machine not
   answering), the toast. If the session label still matches the row, no state is
   set (not already waking), a shell is in the foreground and a prompt line is
-  recorded: write `state=waking` with `agent-sleep.waker=<copy id>`, re-read
+  recorded (a shell other than `agent-sleep.shell` is adopted first, label
+  rewritten, when the recorded pid no longer runs — `ps -p` on the terminal's
+  machine exits 1 —, the foreground is the terminal's own process with no
+  `-c` in its argv, and its cwd equals `agent-sleep.cwd`: a terminal respawned
+  after a reboot): write `state=waking` with `agent-sleep.waker=<copy id>`, re-read
   it 300 ms later (another window may have clicked too: only the last writer
   types; read again right before typing), read
   the shell's last line once more and, if it is still exactly
@@ -228,7 +248,8 @@ resumes it with its whole conversation.
   Terminals keep running in herdr-core. Then: for every local terminal of
   `hc ls --all` (finished ones keep labels; `hidden_finished` or a failed `hc`
   is reported, never read as "nothing to do") with a UUID session and a known
-  agent, print and save its folder (`agent-sleep.cwd`, else the terminal's)
+  agent (the sleep labels, else the `live` ones of a running agent), print
+  and save its folder (`agent-sleep.cwd` / `.live-cwd`, else the terminal's)
   and resume command in `.agent-sleep-backup/<date>/sleeping.txt`: one per
   session, the live terminal first. A session an agent seems to run right now
   in any terminal (Claude: `~/.claude/sessions/<pid>.json`, Codex: its open
@@ -253,7 +274,11 @@ resumes it with its whole conversation.
   `run("pane.focus" | "layout.resize")`,
   `hc([...])` (`get --json`, `read` (screen only, no history), `send`, `label`),
   `exec("ps", ["-o", "ppid=", "-p", pid])`, `readTextFile("/proc/<pid>/cmdline")`,
-  `shared` / `setShared`, `notify`; `cx.sleep`, `cx.timer.every`, `cx.spawn`.
+  `exec("ps", ["-p", pid], { on })` (a respawned shell's adoption),
+  `exec("sh", ["-c", <first of wl-copy / xclip / xsel / pbcopy>, "sh", cmd])`
+  (a toast's copy), `shared` / `setShared`, `notify` (toasts with
+  `action: { name: "agent-sleep.copy-<address>" }`), `nextCommand()`;
+  `cx.sleep`, `cx.timer.every`, `cx.spawn`.
 - `mods/agent-sleep/folders.js`: the space-folders mod's placement rules
   (its `rule`, `folderOf` and `machineFolder`), mirrored: exports `MARK`
   (its avatar colors: `ansi6 #22a99a`, `ansi3 #e3814f`, `ansi4 #5b8def`,
@@ -282,7 +307,7 @@ resumes it with its whole conversation.
   `agent-sleep.state` + `agent-sleep.at`, `agent-sleep.prompt`,
   `agent-sleep.waker`, `agent-sleep.cwd` (the agent's folder, written with the
   others before the quit), `agent-sleep.shell` (the pid of the shell it ran
-  in), `agent-sleep.viewed` (written by another machine's copy showing it). `settle()`
+  in; adopts a respawned one, see the click), `agent-sleep.viewed` (written by another machine's copy showing it). `settle()`
   reads them fresh from `hc get`, never from the list it started from.
 - Block props `demo: true`: sample rows (`api`, `web`, `infra`, `docs`), no
   timer, no actions (its chips change nothing). `preview.png` is a shot of it, so no real work shows.
@@ -349,6 +374,17 @@ resumes it with its whole conversation.
 - An idle Claude Code agent not on screen quits after the delay, shows in
   Sleeping with its title and a growing time; its shell line is untouched.
 - Clicking it resumes the same conversation and the row goes.
+- After a reboot (terminals respawned by herdr-core with new shells in the
+  same folders), clicking a sleeping agent still resumes it, and its
+  `agent-sleep.shell` names the new shell.
+- A running agent has `agent-sleep.live=<its session>` within 30 s; after
+  `/clear` the label follows the new session; the label isn't rewritten
+  while nothing changes.
+- After a reboot, agents that were running show in Sleeping with "Stopped by
+  a restart" in their tooltip, and a click resumes them. An agent you `/exit`
+  yourself never shows there.
+- Clicking a "Wake it by hand" or "Sleeping agent replaced" toast copies the
+  resume command and confirms with a "Command copied" toast.
 - With wake on focus on, focusing a sleeping agent's pane for over a second
   resumes it; `pane.focus` there and back within half a second doesn't.
 - An agent with text in its prompt, a visible agent, a pinned agent and an
