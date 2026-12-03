@@ -37,7 +37,7 @@
 
 import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { agents, terminals, panes, spaces, machines, focused, theme, run, hc, exec, readTextFile, shared, setShared, notify, nextCommand, layout, props, window } from "herdr";
+import { agents, terminals, panes, spaces, machines, focused, theme, run, hc, exec, readTextFile, shared, setShared, notify, nextCommand, layout, layoutOptions, props, window } from "herdr";
 import { adapterFor, adapterById, isSessionId } from "./adapters.js";
 import { MARK, hasFolders, placeSpaces } from "./folders.js";
 
@@ -162,7 +162,24 @@ function findNode(node, match) {
 
 class LostLead extends Error {}
 
-function agentsHeight() {
+// Herdr's layout (0.1.19+) draws the agents with its `sheet-side` mod
+// (`part: "agents"`): a 30 px heading 6 px down, 30 px group headers 4 px
+// apart, 30 px rows, 26 px helpers (none while the layout's Helpers option
+// folds them). Its own folds (Idle, a helper list) are in its storage: counted
+// open, so the list gets room to spare rather than a scrollbar.
+function sheetAgentsHeight() {
+  const list = agents();
+  if (list.length === 0) return 36 + 48;
+  const byPriority = shared("agents.sort") !== "grouped";
+  const groups = new Set(list.map((a) => (a.pinned ? "pinned" : byPriority ? a.status ?? "idle" : a.space)));
+  const listed = new Set(list.map((a) => a.address));
+  const subs = layoutOptions?.()?.helpers === "folded" ? 0
+    : terminals().filter((t) => t.state === "live" && t.parent && !listed.has(t.address)).length;
+  return 36 + groups.size * (ROW + 4) + list.length * ROW + subs * SUB_ROW + 8;
+}
+
+function agentsHeight(node) {
+  if (node?.content?.mod === "sheet-side") return sheetAgentsHeight();
   const list = agents();
   if (list.length === 0) return 41 + 60;
   const byPriority = (shared("agents.sort") ?? "priority") === "priority";
@@ -1361,11 +1378,12 @@ export default class AgentSleep extends View {
   fit(count, extra = 0) {
     if (props()?.fit !== true) return;
     const root = layout();
-    const agentsNode = findNode(root, (n) => n.id === AGENTS_BLOCK || n.content?.mod === "agents");
+    const agentsNode = findNode(root, (n) => n.id === AGENTS_BLOCK || n.content?.mod === "agents"
+      || (n.content?.mod === "sheet-side" && n.content?.props?.part === "agents"));
     const selfNode = findNode(root, (n) => n.id === SELF_BLOCK || n.content?.mod === SELF_BLOCK);
     if (!agentsNode?.id || !selfNode?.id) return;
     const want = [
-      [agentsNode, Math.min(agentsHeight(), AGENTS_MAX)],
+      [agentsNode, Math.min(agentsHeight(agentsNode), AGENTS_MAX)],
       // One row for the empty list's line; none under folded groups only.
       [selfNode, Math.min(ROW + Math.max(count, extra ? 0 : 1) * ROW + extra + 12, SELF_MAX)],
     ];

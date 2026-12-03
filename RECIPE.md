@@ -320,6 +320,14 @@ resumes it with its whole conversation.
   others before the quit), `agent-sleep.shell` (the pid of the shell it ran
   in; adopts a respawned one, see the click), `agent-sleep.viewed` (written by another machine's copy showing it). `settle()`
   reads them fresh from `hc get`, never from the list it started from.
+- Block props `fit: true`: the Agents block (id `agents`, the `agents` mod,
+  or Herdr's `sheet-side` with `part: "agents"`) and this one get `px` sizes
+  from their rows (Agents at most 520, Sleeping at most 320), each asked for
+  once. For `agents`, the shipped mod's heights. For `sheet-side` (Herdr's
+  layout since 0.1.19): a 36 px heading, 34 px per group (pinned, then status
+  by priority, or space when `agents.sort` is `grouped`), 30 px per agent,
+  26 px per live helper terminal unless the layout option `helpers` is
+  `folded`, plus 8; its own folds live in its storage, so they count as open.
 - Block props `demo: true`: sample rows in "by space" (this computer with a
   `work` folder holding spaces `api` and `web`, a loose `docs` space, and a
   `build-box` machine with an `infra` space; sample colors, every machine

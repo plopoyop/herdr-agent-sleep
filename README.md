@@ -131,7 +131,9 @@ block:
 ```
 
 Block props: `"fit": true` sizes the Agents and Sleeping blocks to their rows
-(it resizes the `agents` block, replacing your own size for it); `"demo": true`
+(it resizes the `agents` block, replacing your own size for it; it knows
+both the older `agents` mod and the Agents list of Herdr's layout since
+0.1.19, whose folds it counts as open); `"demo": true`
 shows sample rows and does nothing (used for `preview.png`).
 
 ## Uninstall
